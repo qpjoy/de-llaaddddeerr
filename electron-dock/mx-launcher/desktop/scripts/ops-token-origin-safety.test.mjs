@@ -53,6 +53,7 @@ let opsMode = async () => 'raw';
 let sessionAuthenticated = false;
 const sessionLogins = [];
 const adminSession = {
+  allowsOpsLogin: () => true,
   opsLoginMode: () => opsMode(),
   signInWithOps: async token => {
     sessionLogins.push({ path: '/auth/admin/ops-login', token });
@@ -413,13 +414,13 @@ assert.match(gateFeedback.textContent, /重试连接/);
 assert.ok(!gateFeedback.textContent.includes('gate-secret-not-to-send'));
 assert.equal(productRefreshCount, 0);
 
-// The operator retries once discovery has recovered as public management.
+// An operator can retry through a confirmed private personal-login origin.
 opsMode = async () => 'session';
-gateToken.value = 'recovered-public-secret';
+gateToken.value = 'recovered-private-secret';
 await submitGate();
-assert.deepEqual(requests, [], 'recovered public gate must never call raw roles');
-assert.deepEqual(sessionLogins, [{ path: '/auth/admin/ops-login', token: 'recovered-public-secret' }]);
-assert.equal(security.binding(), null, 'public gate must not create a raw Ops binding');
+assert.deepEqual(requests, [], 'private session login must never call raw roles');
+assert.deepEqual(sessionLogins, [{ path: '/auth/admin/ops-login', token: 'recovered-private-secret' }]);
+assert.equal(security.binding(), null, 'private session login must not create a raw Ops binding');
 assert.equal(gateToken.value, '');
 assert.equal(gateButton.disabled, false);
 assert.equal(productRefreshCount, 1);
@@ -435,11 +436,25 @@ assert.match(opsTokenFeedback.textContent, /重试连接/);
 assert.ok(!opsTokenFeedback.textContent.includes('direct-secret-not-to-send'));
 opsMode = async () => 'session';
 await security.applyOpsToken();
-assert.deepEqual(requests, [], 'direct public apply uses the session endpoint exclusively');
+assert.deepEqual(requests, [], 'private session apply uses the session endpoint exclusively');
 assert.deepEqual(sessionLogins, [{ path: '/auth/admin/ops-login', token: 'direct-secret-not-to-send' }]);
 assert.equal(security.binding(), null, 'session login clears raw credentials');
 assert.equal(opsTokenInput.value, '');
 assert.equal(refreshCount, 1);
+
+resetLoginFixture();
+opsMode = async () => { throw Object.assign(new Error('请使用个人账号登录 Launcher。'), { code: 'ops_login_disabled' }); };
+gateToken.value = 'gate-secret-not-to-send';
+await submitGate();
+assert.match(gateFeedback.textContent, /请使用个人账号/);
+assert.equal(gateToken.value, '');
+opsTokenInput.value = 'direct-secret-not-to-send';
+await security.applyOpsToken();
+assert.match(opsTokenFeedback.textContent, /请使用个人账号/);
+assert.equal(opsTokenInput.value, '');
+assert.equal(security.binding(), null);
+assert.deepEqual(requests, [], 'disabled public forms never call raw roles');
+assert.deepEqual(sessionLogins, [], 'disabled public forms never submit a session login');
 
 resetLoginFixture();
 serverInput.value = 'http://private.example:18090';

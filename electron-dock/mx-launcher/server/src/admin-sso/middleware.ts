@@ -90,7 +90,7 @@ export function createAdminSsoMiddleware(deps: {
     if (!token || !repository) return null;
     const session = await repository.touchSession(digest(token)) as Session | null;
     if (!session || session.scope !== scope || Date.parse(session.expiresAt) <= Date.now()) return null;
-    if (session.opsTokenHash && !same(session.opsTokenHash, digest(process.env.MX_INTERNAL_OPS_TOKEN?.trim() ?? ''))) return null;
+    if (session.opsTokenHash && (config?.ingressToken || !same(session.opsTokenHash, digest(process.env.MX_INTERNAL_OPS_TOKEN?.trim() ?? '')))) return null;
     return session;
   }
   async function userFor(session: Session) {
@@ -126,6 +126,7 @@ export function createAdminSsoMiddleware(deps: {
     if (config.ingressToken && !same(String(req.headers['x-mx-identity-gateway'] ?? ''), config.ingressToken)) throw new SsoError(403, 'gateway_required', '请从配置的公网管理入口访问。');
     if (req.headers.origin && req.headers.origin !== config.origin) throw new SsoError(403, 'origin_rejected', '请从配置的管理入口访问。');
     if (path === '/auth/admin/ops-login' && req.method === 'POST') {
+      if (config.ingressToken) throw new SsoError(403, 'ops_login_disabled', '请使用个人账号登录 Launcher 管理后台。');
       if (req.headers.origin !== config.origin || req.headers['sec-fetch-site'] === 'cross-site') throw new SsoError(403, 'origin_rejected', '请从管理入口验证 Token。');
       await rateLimit(req, 'ops-login');
       const supplied = typeof req.body?.token === 'string' ? req.body.token.trim() : '';

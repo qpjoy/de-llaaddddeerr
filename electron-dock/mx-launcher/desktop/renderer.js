@@ -378,26 +378,31 @@ const state = {
 let setupMonitorToken = 0;
 let opsTokenBinding = null;
 let verifiedOpsBinding = null;
-const adminSession = createAdminSessionUi({ serverBase: () => normalizedServerBase(), onChange: () => {
-  renderLoginGate();
-  renderWorkbench();
-  const error = currentAdminAccessError();
-  if (error) {
-    const access = adminAccessPresentation(error);
-    setConnection(access.health === 'failed' ? 'error' : 'idle', access.connection, access.title);
+const adminSession = createAdminSessionUi({
+  serverBase: () => normalizedServerBase(),
+  allowRemoteOps: Boolean(window.mxLauncher) || defaultServerBaseUrl() !== window.location.origin,
+  onChange: () => {
+    renderLoginGate();
+    renderWorkbench();
+    const error = currentAdminAccessError();
+    if (error) {
+      const access = adminAccessPresentation(error);
+      setConnection(access.health === 'failed' ? 'error' : 'idle', access.connection, access.title);
+    }
   }
-} });
+});
 
 function managementSignedIn() {
   const entry = adminSession.entry();
   return Boolean((entry?.authenticated && entry.canManage && !entry.unavailable)
-    || (verifiedOpsBinding && verifiedOpsBinding === opsTokenBinding));
+    || (adminSession.allowsOpsLogin() && verifiedOpsBinding && verifiedOpsBinding === opsTokenBinding));
 }
 
 function renderLoginGate() {
   const gate = document.getElementById('login-gate');
   if (!gate) return;
   const allowed = managementSignedIn(), entry = adminSession.entry();
+  const allowsOpsLogin = adminSession.allowsOpsLogin();
   document.body.classList.toggle('is-locked', !allowed);
   document.querySelector('.shell').inert = !allowed;
   gate.hidden = allowed;
@@ -418,19 +423,21 @@ function renderLoginGate() {
   status.textContent = unavailable ? entry.errorMessage || '暂时无法确认你的登录状态，请稍后重试。'
     : entry?.bindingRequired ? '已完成统一登录，请关联已有的 Launcher 账号。'
       : denied ? '当前账号没有 MX Launcher 管理工作台的访问权限。请联系管理员授权，或切换有权限的账号。'
-        : entry?.errorMessage || (entry?.enabled ? '使用你的 MX 账号，进入管理工作台。' : entry ? '统一登录暂未启用，可使用下方管理员入口。' : '正在确认登录状态…');
+        : entry?.errorMessage || (entry?.enabled ? '使用你的 MX 账号，进入管理工作台。' : entry
+          ? `统一登录暂未启用。${allowsOpsLogin ? '可使用下方管理员入口。' : '请联系管理员。'}` : '正在确认登录状态…');
   document.getElementById('gate-switch').hidden = denied || unavailable || !entry?.enabled;
   document.getElementById('gate-refresh').hidden = !denied;
   document.getElementById('gate-signout').hidden = !entry?.authenticated;
-  document.getElementById('gate-server-field').hidden = entry?.accessMode === 'sso-only';
+  document.getElementById('gate-token-login').hidden = !allowsOpsLogin;
+  document.getElementById('connection-settings').hidden = !allowsOpsLogin;
   document.getElementById('gate-server').value = serverInput.value || defaultServerBaseUrl();
-  document.getElementById('ops-session-logout').hidden = !verifiedOpsBinding;
+  document.getElementById('ops-session-logout').hidden = !allowsOpsLogin || !verifiedOpsBinding;
   renderWorkspaceTopbar();
 }
 
 function renderWorkspaceTopbar() {
   const entry = adminSession.entry();
-  const tokenSession = Boolean(verifiedOpsBinding) || entry?.authMethod === 'ops-token';
+  const tokenSession = (adminSession.allowsOpsLogin() && Boolean(verifiedOpsBinding)) || entry?.authMethod === 'ops-token';
   const name = tokenSession ? 'Internal Ops Token' : entry?.user?.displayName || '账号与连接';
   const trigger = document.getElementById('account-menu-name');
   trigger.textContent = name;
@@ -4988,7 +4995,8 @@ async function applyOpsToken() {
     );
   } catch (error) {
     if (opsTokenBinding !== binding) return;
-    setOpsTokenFeedback('error', error?.code === 'sso_unavailable'
+    if (error?.code === 'ops_login_disabled') clearOpsToken();
+    setOpsTokenFeedback('error', ['sso_unavailable', 'ops_login_disabled'].includes(error?.code)
       ? error.message : '应用失败，请检查 Token、MX Server 和网络后重试。');
   } finally {
     opsTokenApply.disabled = false;
