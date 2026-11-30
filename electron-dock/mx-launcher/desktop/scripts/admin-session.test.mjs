@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createAdminSessionUi } from '../admin-session.js';
 
-function fixture(t, initial, pageOrigin = 'https://launcher.example', allowRemoteOps = false) {
+function fixture(t, initial, pageOrigin = 'https://launcher.example') {
   const nodes = new Map();
   const root = { getElementById(id) {
     if (!nodes.has(id)) nodes.set(id, { hidden: false, textContent: '', listeners: {}, addEventListener(event, handler) { this.listeners[event] = handler; }, close() {}, removeAttribute(name) { delete this[name]; } });
@@ -23,7 +23,7 @@ function fixture(t, initial, pageOrigin = 'https://launcher.example', allowRemot
     if (value instanceof Response) return value.clone();
     return new Response(JSON.stringify(value));
   });
-  const ui = createAdminSessionUi({ root, serverBase: () => base, allowRemoteOps });
+  const ui = createAdminSessionUi({ root, serverBase: () => base });
   const prepare = (path = '/internal/v1/config-center/secret-runtime-bindings', ops = false, origin = pageOrigin) => {
     const url = new URL(path, origin), headers = ops ? { 'x-mx-ops-token': 'fixture-only' } : {};
     return ui.prepare(url, headers, ops).then(used => ({ used, url, headers }));
@@ -104,55 +104,35 @@ test('private HTTP entry keeps legacy reads and points personal login to HTTPS',
   assert.equal(f.nodes.get('admin-account-login').textContent, '打开安全管理入口');
 });
 
-test('remote desktop connections never receive session CSRF', async t => {
-  const f = fixture(t, admin, 'https://launcher.example', true);
+test('remote desktop connections and unrelated origins never receive session CSRF', async t => {
+  const f = fixture(t, admin);
   f.base('http://internal.example:18090');
   assert.equal((await f.prepare('/internal/v1/user-center/users', true, 'http://internal.example:18090')).used, false);
   assert.equal(f.calls(), 0);
   f.base('https://launcher.example');
   await f.ui.refresh();
-  await assert.rejects(f.prepare('/internal/v1/user-center/users', false, 'https://other.example'), { code: 'sso_unavailable' });
+  assert.equal((await f.prepare('/internal/v1/user-center/users', false, 'https://other.example')).used, false);
 });
 
 test('failed first session discovery cannot turn an unknown public entry into raw Ops mode', async t => {
   const f = fixture(t, new Error('fixture-only transport failure'));
-  assert.equal(f.ui.allowsOpsLogin(), false, 'hide the Token entry before discovery');
   await assert.rejects(f.prepare('/internal/v1/user-center/roles', true), { code: 'sso_unavailable' });
   assert.equal(f.ui.entry().unavailable, true);
   assert.equal(f.ui.entry().accessMode, undefined);
-  assert.equal(f.ui.allowsOpsLogin(), false, 'hide the Token entry after failed discovery');
   await assert.rejects(f.ui.opsLoginMode(), { code: 'sso_unavailable' });
   assert.equal(f.calls(), 2, 'explicit login retries discovery once, without sending a raw API request');
 });
 
-test('only explicit private Ops access can recover through the same-origin session endpoint', async t => {
-  const privateEntry = { ...anonymous, accessMode: 'sso-or-ops', loginOrigin: 'https://launcher.example' };
-  const f = fixture(t, privateEntry);
+test('Ops login retries an unavailable public session and recovers through the same-origin session endpoint', async t => {
+  const f = fixture(t, { ...anonymous, loginOrigin: 'https://launcher.example' });
   assert.equal(await f.ui.opsLoginMode(), 'session');
   f.set(new Error('offline'));
   await f.ui.refresh();
   assert.equal(f.ui.entry().unavailable, true);
-  f.set(privateEntry);
+  f.set({ ...anonymous, loginOrigin: 'https://launcher.example' });
   assert.equal(await f.ui.opsLoginMode(), 'session');
   assert.equal(f.ui.entry().unavailable, undefined);
   assert.equal(f.calls(), 3);
-});
-
-test('public login rejects the Ops form and stale Token sessions even after a target change', async t => {
-  const f = fixture(t, { ...admin, loginOrigin: 'https://launcher.example', authMethod: 'ops-token' });
-  await f.ui.refresh();
-  assert.equal(f.ui.entry().authenticated, false);
-  assert.equal(f.ui.entry().csrf, undefined);
-  assert.equal(f.ui.allowsOpsLogin(), false);
-  await assert.rejects(f.ui.opsLoginMode(), { code: 'ops_login_disabled' });
-  await assert.rejects(f.ui.signInWithOps('fixture-secret-token'), { code: 'ops_login_disabled' });
-  await assert.rejects(f.prepare('/internal/v1/user-center/users', true), { code: 'session_required' });
-  f.base('http://other-internal.example:18090');
-  f.ui.reset();
-  assert.equal(f.ui.allowsOpsLogin(), false);
-  await assert.rejects(f.ui.opsLoginMode(), { code: 'ops_login_disabled' });
-  await assert.rejects(f.prepare('/internal/v1/user-center/users', true, 'http://other-internal.example:18090'), { code: 'sso_unavailable' });
-  assert.equal(f.calls(), 1, 'public Token attempts are never sent');
 });
 
 test('missing access-mode metadata does not authorize raw APIs on a same-origin entry', async t => {
@@ -163,20 +143,20 @@ test('missing access-mode metadata does not authorize raw APIs on a same-origin 
   await assert.rejects(f.ui.opsLoginMode(), { code: 'sso_unavailable' });
   f.set({ ...admin, accessMode: undefined, loginOrigin: 'https://launcher.example' });
   await f.ui.refresh();
-  await assert.rejects(f.ui.opsLoginMode(), { code: 'sso_unavailable' });
+  assert.equal(await f.ui.opsLoginMode(), 'session');
   assert.equal((await f.prepare('/internal/v1/user-center/roles', true)).used, true, 'an authenticated unknown mode uses the BFF');
 });
 
 test('disabled or malformed public discovery never enables legacy raw Ops access', async t => {
   const f = fixture(t, { ...anonymous, enabled: false });
-  await assert.rejects(f.ui.opsLoginMode(), { code: 'ops_login_disabled' });
+  await assert.rejects(f.ui.opsLoginMode(), { code: 'sso_unavailable' });
   await assert.rejects(f.prepare('/internal/v1/user-center/roles', true), { code: 'sso_unavailable' });
   for (const enabled of [undefined, null, 'false', 0]) {
     f.set({ enabled, authenticated: false });
     await f.ui.refresh();
     assert.equal(f.ui.entry().unavailable, true);
     assert.match(f.ui.entry().errorMessage, /会话状态格式无效/);
-    await assert.rejects(f.ui.opsLoginMode(), { code: 'ops_login_disabled' });
+    await assert.rejects(f.ui.opsLoginMode(), { code: 'sso_unavailable' });
   }
 });
 
@@ -233,7 +213,7 @@ test('session diagnostics include HTTP status but never expose response bodies o
 });
 
 test('Ops login errors report HTTP status without echoing the submitted token', async t => {
-  const f = fixture(t, { ...anonymous, accessMode: 'sso-or-ops', loginOrigin: 'https://launcher.example' });
+  const f = fixture(t, { ...anonymous, loginOrigin: 'https://launcher.example' });
   assert.equal(await f.ui.opsLoginMode(), 'session');
   t.mock.method(globalThis, 'fetch', async (path, options) => {
     assert.equal(path, '/auth/admin/ops-login');

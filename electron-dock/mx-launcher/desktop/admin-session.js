@@ -16,7 +16,7 @@ export function adminAccessPresentation(error) {
 }
 
 /** Same-origin BFF only. No bearer token or credential is stored in the browser. */
-export function createAdminSessionUi({ serverBase, allowRemoteOps = false, root = document, onChange = () => {} }) {
+export function createAdminSessionUi({ serverBase, root = document, onChange = () => {} }) {
   const panel = root.getElementById('admin-account');
   const status = root.getElementById('admin-account-status');
   const login = root.getElementById('admin-account-login');
@@ -26,7 +26,6 @@ export function createAdminSessionUi({ serverBase, allowRemoteOps = false, root 
   const form = root.getElementById('admin-account-link-form');
   const feedback = root.getElementById('admin-account-link-feedback');
   let session = null;
-  let originAccessMode = null;
   let revision = 0;
   let refreshing = null;
   const sameOrigin = () => {
@@ -68,19 +67,15 @@ export function createAdminSessionUi({ serverBase, allowRemoteOps = false, root 
       throw Object.assign(new Error(`${label}（HTTP ${response.status}，响应不是有效 JSON）。`), { status: response.status });
     }
   };
-  const publicLoginOnly = () => originAccessMode === 'sso-only';
-  const rawOpsAllowed = () => !publicLoginOnly() && (sameOrigin()
-    ? session?.accessMode === 'sso-or-ops'
-      || (session?.enabled === false && !session.unavailable && session.accessMode == null)
-    : allowRemoteOps || originAccessMode === 'sso-or-ops');
-  const opsLoginDisabled = () => Object.assign(new Error('请使用个人账号登录 Launcher。'), { code: 'ops_login_disabled', status: 403 });
+  const rawOpsAllowed = () => !sameOrigin()
+    || session?.accessMode === 'sso-or-ops'
+    || (session?.enabled === false && !session.unavailable && session.accessMode == null);
   const unavailableError = () => Object.assign(
     new Error(session?.errorMessage || '个人登录状态暂不可用，请重试连接。'),
     { code: 'sso_unavailable', status: session?.errorStatus || 503 }
   );
   const accessError = (hasOpsToken = false) => {
-    if (!sameOrigin()) return rawOpsAllowed() ? null : unavailableError();
-    if ((secureEntry() && rawOpsAllowed()) || (hasOpsToken && rawOpsAllowed())) return null;
+    if (!sameOrigin() || (secureEntry() && rawOpsAllowed()) || (hasOpsToken && rawOpsAllowed())) return null;
     if (!session || session.unavailable || typeof session.enabled !== 'boolean' || secureEntry()) return unavailableError();
     if (!session.enabled) return rawOpsAllowed() ? null : unavailableError();
     if (!session.authenticated) return Object.assign(new Error('请先在右上角登录个人账号，再读取管理数据。'), { code: 'session_required', status: 401 });
@@ -120,13 +115,7 @@ export function createAdminSessionUi({ serverBase, allowRemoteOps = false, root 
       const value = await request('/auth/admin/session');
       if (current !== revision || !sameOrigin()) return;
       if (typeof value?.enabled !== 'boolean') throw new Error('个人登录请求失败（会话状态格式无效）。');
-      if (value.accessMode === 'sso-only') originAccessMode = value.accessMode;
-      else if (!publicLoginOnly() && (value.accessMode === 'sso-or-ops' || (!value.enabled && !value.unavailable && value.accessMode == null))) originAccessMode = 'sso-or-ops';
-      if (publicLoginOnly() && value.authMethod === 'ops-token') {
-        // A stale server response must not unlock the public management UI.
-        const { enabled, accessMode, loginOrigin, securityUrl } = value;
-        session = { enabled, accessMode, loginOrigin, securityUrl, authenticated: false };
-      } else session = value;
+      session = value;
     } catch (error) {
       if (current === revision) session = { ...session, authenticated: false, unavailable: true,
         errorMessage: error.message, errorStatus: error.status || null };
@@ -138,26 +127,6 @@ export function createAdminSessionUi({ serverBase, allowRemoteOps = false, root 
     const pending = loadSession().finally(() => { if (refreshing === pending) refreshing = null; });
     refreshing = pending;
     return pending;
-  }
-  async function opsLoginMode() {
-    if (publicLoginOnly()) throw opsLoginDisabled();
-    if (!sameOrigin()) {
-      if (rawOpsAllowed()) return 'raw';
-      throw unavailableError();
-    }
-    const previousBase = serverBase();
-    if (!session || refreshing || session.unavailable) {
-      const pending = refresh(), expectedRevision = revision;
-      await pending;
-      if (revision !== expectedRevision) throw new Error('连接地址已变化，请重新操作。');
-    }
-    if (!sameOrigin() || serverBase() !== previousBase) throw new Error('连接地址已变化，请重新操作。');
-    if (publicLoginOnly()) throw opsLoginDisabled();
-    if (rawOpsAllowed()) {
-      if (session?.enabled && !session.unavailable && session.loginOrigin === location.origin) return 'session';
-      return 'raw';
-    }
-    throw unavailableError();
   }
   login?.addEventListener('click', () => {
     if (!sameOrigin()) return;
@@ -202,20 +171,23 @@ export function createAdminSessionUi({ serverBase, allowRemoteOps = false, root 
     },
     reset() { revision++; session = null; refreshing = null; dialog?.close(); render(); },
     entry() { return sameOrigin() ? session : null; },
-    allowsOpsLogin: rawOpsAllowed,
-    opsLoginMode,
-    async signInWithOps(token) {
-      if (await opsLoginMode() !== 'session') throw unavailableError();
-      await request('/auth/admin/ops-login', { token });
-      await refresh();
+    async opsLoginMode() {
+      if (!sameOrigin()) return 'raw';
+      const previousBase = serverBase();
+      if (!session || refreshing || session.unavailable) {
+        const pending = refresh(), expectedRevision = revision;
+        await pending;
+        if (revision !== expectedRevision) throw new Error('连接地址已变化，请重新操作。');
+      }
+      if (!sameOrigin() || serverBase() !== previousBase) throw new Error('连接地址已变化，请重新操作。');
+      if (session?.enabled && !session.unavailable && session.loginOrigin === location.origin) return 'session';
+      if (rawOpsAllowed()) return 'raw';
+      throw unavailableError();
     },
+    async signInWithOps(token) { await request('/auth/admin/ops-login', { token }); await refresh(); },
     accessError,
     async prepare(url, headers, hasOpsToken) {
-      if (!url.pathname.startsWith('/internal/v1/')) return false;
-      if (!sameOrigin() || url.origin !== location.origin) {
-        if (publicLoginOnly()) throw unavailableError();
-        return false;
-      }
+      if (!sameOrigin() || url.origin !== location.origin || !url.pathname.startsWith('/internal/v1/')) return false;
       if (!session || refreshing) {
         const pending = refresh(), expectedRevision = revision;
         await pending;
