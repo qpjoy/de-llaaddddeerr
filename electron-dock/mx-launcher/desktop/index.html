@@ -36,7 +36,7 @@
           <button id="gate-refresh" class="login-text-button" type="button" hidden>刷新权限</button>
           <button id="gate-signout" class="login-text-button" type="button" hidden>退出 Launcher</button>
         </div>
-        <details id="gate-token-login" class="login-alternative" hidden>
+        <details class="login-alternative">
           <summary>使用 Internal Ops Token</summary>
           <form id="gate-token-form">
             <label id="gate-server-field">MX Server<input id="gate-server" type="url" autocomplete="url" /></label>
@@ -312,7 +312,7 @@
                   <span id="connection-state" class="state-chip">Ready</span>
                   <span id="platform-status">Waiting for service</span>
                 </div>
-                <details id="connection-settings" class="connection-settings" hidden>
+                <details id="connection-settings" class="connection-settings">
                   <summary>连接与应急访问</summary>
                   <div class="connection-fields">
                     <label class="server-field">

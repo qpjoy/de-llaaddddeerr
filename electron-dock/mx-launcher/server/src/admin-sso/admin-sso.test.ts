@@ -45,7 +45,7 @@ async function listen(server: Server) {
 }
 const close = (server: Server) => new Promise<void>((resolve, reject) => { server.close((error) => error ? reject(error) : resolve()); server.closeAllConnections(); });
 const cookieValue = (response: Response, name: string) => response.headers.getSetCookie().find((entry) => entry.startsWith(`${name}=`))?.split(';')[0] ?? '';
-type TestPayload = { csrf: string; authenticated: boolean; bindingRequired?: boolean; canManage?: boolean; accessMode?: string; user: { userId: string; account?: string }; actor?: string; code?: string };
+type TestPayload = { csrf: string; authenticated: boolean; bindingRequired?: boolean; canManage?: boolean; accessMode?: string; user: { userId: string; account?: string }; actor?: string };
 type TestResponse = Omit<Response, 'json'> & { json(): Promise<TestPayload> };
 
 async function fixture(localSubjects = false, publicGateway = false) {
@@ -449,53 +449,16 @@ test('public console requires gateway provenance and immediately honors a user a
 });
 
 
-test('public admin rejects valid Ops Tokens and legacy Token sessions but accepts a personal MX Admin session', async () => {
+test('public Ops sign-in issues an opaque 30-day cookie; checks origin, gateway, CSRF, rotation and logout without creating a user', async () => {
   const previous = process.env.MX_INTERNAL_OPS_TOKEN;
   process.env.MX_INTERNAL_OPS_TOKEN = 'fixture-ops-secret';
   const f = await fixture(true, true);
-  try {
-    const login = await f.request('/auth/admin/ops-login', '', { token: 'fixture-ops-secret' });
-    assert.equal(login.status, 403);
-    assert.equal((await login.json()).code, 'ops_login_disabled');
-    assert.deepEqual(login.headers.getSetCookie(), []);
-
-    const legacySessionId = Buffer.alloc(32, 1).toString('base64url');
-    const legacyCookie = `__Host-mx-admin-session=${legacySessionId}`;
-    const csrf = 'legacy-csrf';
-    await f.repository.insert('admin-sso-session', digest(legacySessionId), {
-      scope: digest(JSON.stringify([f.issuer, 'launcher', f.origin])), issuer: f.issuer,
-      subject: 'internal-ops', bindingId: null, csrf, authTime: Date.now() / 1000,
-      opsTokenHash: digest('fixture-ops-secret'), expiresAt: new Date(Date.now() + 300_000).toISOString(),
-    });
-    const session = await (await f.request('/auth/admin/session', legacyCookie)).json();
-    assert.equal(session.accessMode, 'sso-only');
-    assert.equal(session.authenticated, false);
-    assert.equal((await f.request('/admin-api/internal/v1/user-center/users', legacyCookie, undefined, csrf)).status, 401);
-
-    f.setClaims({ sub: 'existing-admin' });
-    const personalCookie = await f.login();
-    const personal = await (await f.request('/auth/admin/session', personalCookie)).json();
-    const response = await f.request('/admin-api/internal/v1/user-center/users', personalCookie, undefined, personal.csrf);
-    assert.equal(response.status, 200);
-    assert.equal((await response.json()).actor, 'existing-admin');
-
-    f.setClaims({ sub: 'existing-user' });
-    const ordinaryCookie = await f.login();
-    const ordinary = await (await f.request('/auth/admin/session', ordinaryCookie)).json();
-    assert.equal(ordinary.canManage, false);
-    assert.equal((await f.request('/admin-api/internal/v1/user-center/users', ordinaryCookie, undefined, ordinary.csrf)).status, 403);
-  } finally { await f.close(); if (previous === undefined) delete process.env.MX_INTERNAL_OPS_TOKEN; else process.env.MX_INTERNAL_OPS_TOKEN = previous; }
-});
-
-test('private Ops sign-in preserves the opaque cookie, CSRF, rotation and logout', async () => {
-  const previous = process.env.MX_INTERNAL_OPS_TOKEN;
-  process.env.MX_INTERNAL_OPS_TOKEN = 'fixture-ops-secret';
-  const f = await fixture(true);
   try {
     const users = await f.store.listUserCenterUsers();
     assert.equal((await f.request('/auth/admin/ops-login', '', { token: 'wrong' })).status, 401);
     assert.equal((await f.request('/auth/admin/ops-login', '', { token: 'fixture-ops-secret' }, undefined, 'https://evil.test')).status, 403);
     assert.equal((await f.request('/auth/admin/ops-login', '', { token: 'fixture-ops-secret' }, undefined, '')).status, 403);
+    assert.equal((await fetch(`${f.origin}/auth/admin/ops-login`, { method: 'POST', headers: { origin: f.origin, 'content-type': 'application/json' }, body: JSON.stringify({ token: 'fixture-ops-secret' }) })).status, 403);
     const login = await f.request('/auth/admin/ops-login', '', { token: 'fixture-ops-secret' });
     assert.equal(login.status, 200);
     assert.match(login.headers.getSetCookie().join(';'), /HttpOnly; Secure; SameSite=Lax; Max-Age=2592000/);
